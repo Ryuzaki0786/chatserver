@@ -1,62 +1,84 @@
+# Multi-Client TCP Chat Server
 
- * ============================================================
- * MULTI-CLIENT TCP CHAT SERVER
- * ============================================================
- *
- * OVERVIEW:
- * This server allows multiple clients to connect and chat in
- * real time. When one client sends a message, every other
- * connected client receives it — like a group chat.
- *
- * KEY CONCEPT — I/O MULTIPLEXING WITH select():
- * The naive approach would be one thread per client, but that's
- * expensive. Instead, we use a single loop with select().
- * select() watches multiple file descriptors at once and tells
- * us which ones have data ready to read. This lets one thread
- * handle many clients efficiently.
- *
- * Think of it like a waiter at a restaurant. Instead of standing
- * at one table waiting for an order, the waiter scans ALL tables
- * and serves whoever raises their hand. That's select().
- *
- * ARCHITECTURE:
- *   - server_fd: the "reception desk" socket that listens for
- *     new connections on port 9090
- *   - clients[]: an array of file descriptors, one per connected
- *     client. Each is a two-way communication channel.
- *   - fd_set: the set of file descriptors we ask select() to watch
- *
- * MAIN LOOP FLOW:
- *   1. Build the fd_set: add server_fd + all connected clients
- *   2. Call select() — blocks until ANY fd has activity
- *   3. If server_fd has activity → new client connecting
- *      → accept() gives us a new fd → add to clients[]
- *   4. For each client fd with activity:
- *      → read() their message
- *      → If read returns 0: client disconnected → remove them
- *      → Otherwise: broadcast message to all OTHER clients (j != i)
- *   5. Loop back to step 1
- *
- * WHY j != i IN BROADCAST:
- * When client i sends a message, we send it to every client
- * except client i. The sender already sees what they typed —
- * echoing it back would duplicate it on their screen.
- *
- * CLIENT REMOVAL TRICK:
- * When a client disconnects, we don't shift the entire array.
- * Instead: clients[i] = clients[--client_count]
- * This copies the last client into the empty slot and shrinks
- * the array. O(1) removal instead of O(n) shifting.
- *
- * NETWORKING FUNDAMENTALS USED:
- *   socket()  — create a communication endpoint
- *   bind()    — assign it a port number
- *   listen()  — mark it as a server socket
- *   accept()  — accept a new client connection (returns new fd)
- *   recv()    — read data from a client
- *   write()   — send data to a client
- *   select()  — watch multiple fds, wake on activity
- *   close()   — shut down a connection
- *
- * ============================================================
- 
+A real-time TCP chat server in C using select-based I/O multiplexing — single-threaded, event-driven, handling multiple concurrent clients without threads.
+
+## Build & Run
+
+Server:
+```c
+gcc server.c -o server
+./server
+```
+
+Client:
+```c
+gcc client.c -o client
+./client
+```
+
+## Features
+
+- **Single-threaded concurrency** via `select()` — same model used by nginx and Redis
+- **Stateful sessions** — each client tracked as a struct (`fd`, `nickname`, `has_nickname`)
+- **Message broadcasting** — messages formatted as `[name]: message` and sent to all other clients
+- **Private messaging** — `/msg <name> <message>` parsed with `sscanf()` and routed to target client
+- **Join/leave notifications** — broadcasts `[name] has joined/left` on connect and disconnect
+- **Buffer overflow protection** — `snprintf()` used throughout to enforce size limits
+
+## How it works
+
+The server maintains an array of `Client` structs and a single `fd_set`. Each iteration of the main loop:
+select() blocks until activity
+
+→ server_fd ready? Accept new client, add to array
+
+→ client fd ready?
+
+→ recv() > 0: process message
+
+→ no nickname yet? Save it, broadcast join
+
+→ /msg command? Route to target client
+
+→ otherwise? Broadcast to everyone else
+
+→ recv() = 0: client disconnected, remove from array
+The key insight: `select()` monitors all file descriptors simultaneously. No threads needed — the kernel tells you exactly which fd has data ready, and you handle it sequentially.
+
+## Session state machine
+CONNECTED (has_nickname = 0)
+
+→ first message received → save as nickname
+
+→ broadcast "[name] has joined"
+
+→ transition to IDENTIFIED
+IDENTIFIED (has_nickname = 1)
+
+→ /msg target message → private message to target
+
+→ anything else → broadcast to all other clients
+DISCONNECTED (recv returns 0)
+
+→ close fd, remove from array
+
+→ broadcast "[name] has left"
+## Common interview questions this project covers
+
+**Why select() instead of threads?**
+Threads add synchronization complexity — mutexes, race conditions, deadlocks. select() handles all clients in a single thread by letting the kernel do the waiting. It's simpler, more predictable, and scales well for I/O-bound workloads. The tradeoff is that a slow client can block the loop — production servers use epoll() or io_uring for this reason.
+
+**What does select() actually do?**
+It takes a set of file descriptors and blocks until at least one is ready for reading. The kernel monitors all of them simultaneously — you don't poll in a loop. When select() returns, you check each fd with FD_ISSET() to see which one has data.
+
+**Why SO_REUSEADDR?**
+Without it, if the server crashes and you try to restart immediately, bind() fails because the port is still in TIME_WAIT state from the previous connection. SO_REUSEADDR lets you reuse the port immediately.
+
+**Why track max_fd?**
+select() needs to know how many file descriptors to check — it scans from 0 to max_fd. If you pass too small a value, it misses some fds. max_fd is updated every iteration as clients connect and disconnect.
+
+**What happens when recv() returns 0?**
+It means the client closed the connection gracefully (sent FIN). A return of -1 means an error. Distinguishing these two cases is essential — 0 means clean disconnect, not an error.
+
+**Why snprintf() instead of sprintf()?**
+sprintf() has no size limit — if a nickname is longer than expected, it writes past the buffer boundary. snprintf() enforces a maximum, preventing buffer overflows which are a common C security vulnerability.
