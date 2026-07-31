@@ -63,7 +63,7 @@ DISCONNECTED (recv returns 0)
 → close fd, remove from array
 
 → broadcast "[name] has left"
-## Common interview questions this project covers
+## Common questions this project covers
 
 **Why select() instead of threads?**
 Threads add synchronization complexity — mutexes, race conditions, deadlocks. select() handles all clients in a single thread by letting the kernel do the waiting. It's simpler, more predictable, and scales well for I/O-bound workloads. The tradeoff is that a slow client can block the loop — production servers use epoll() or io_uring for this reason.
